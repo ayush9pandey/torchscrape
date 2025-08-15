@@ -1,3 +1,4 @@
+import os
 from bioscrape.types import Model
 from bioscrape.simulator import py_simulate_model
 import numpy as np
@@ -6,8 +7,18 @@ import pandas as pd
 import multiprocessing
 import logging
 import time
-logging.basicConfig(level = logging.WARNING)
-# Run instance at log time and date
+
+# Create directories if they don't exist
+if not os.path.exists('data'):
+    os.makedirs('data')
+if not os.path.exists('logs'):
+    os.makedirs('logs')
+if not os.path.exists('results'):
+    os.makedirs('results')
+
+# Set up logging
+logging.basicConfig(filename='logs/inference.log', level=logging.INFO,
+                    format='%(asctime)s - %(levelname)s - %(message)s')
 logging.info("Instance run at {}".format(time.asctime()))
 
 species = ['I', 'X', 'Y']
@@ -41,28 +52,46 @@ for i in range(num_trajectories):
     plt.plot(timepoints, result_list[i]['Y'], 'k', linewidth = 3)
 plt.xlabel('Time')
 plt.ylabel('Species (Data and Simulation)')
-plt.savefig("multiple_measurements_data_and_initial_sim.png")
+plt.savefig("results/multiple_measurements_data_and_initial_sim.png")
+plt.close()
 
-exp_data.to_csv('../data/multiple_measurements.csv')
+exp_data.to_csv('data/multiple_measurements.csv')
 exp_data = []
 for i in range(num_trajectories):
-    df = pd.read_csv('../data/multiple_measurements.csv', usecols = ['timepoints', 'X'+str(i),'Y'+str(i)])
+    df = pd.read_csv('data/multiple_measurements.csv', usecols = ['timepoints', 'X'+str(i),'Y'+str(i)])
     df.columns = ['timepoints', 'X', 'Y']
     exp_data.append(df)
 
 from bioscrape.inference import py_inference
 prior = {'d1' : ['uniform', 0.1, 10], 'k1' : ['uniform',0,100], 'KR' : ['uniform',0,100], 'k2':['uniform', 0, 100]}
+nwalkers = 200
+nsteps = 4000
 start = time.time()
 sampler, pid = py_inference(Model = M, exp_data = exp_data, measurements = ['X','Y'], time_column = ['timepoints'],
                             initial_conditions = initial_condition_list,
-                            nwalkers = 200, init_seed = 0.15, nsteps = 4000, sim_type = 'deterministic',
+                            nwalkers = nwalkers, init_seed = 0.15, nsteps = nsteps, sim_type = 'deterministic',
                             params_to_estimate = ['d1','k1','KR', 'k2'], prior = prior,
-                            convergence_check = False, parallel=False)
+                            convergence_check = False, parallel=True)
 end = time.time()
 
-print("Time taken for parallel inference: ", end - start)
-logging.info("Time taken for parallel inference: {}".format(end - start))
-param_report, figs = pid.plot_mcmc_results(sampler, convergence_check = True)
-figs[2].savefig("multiple_measurements_corner.png")
-logging.info("Parameter report: \n" + str(param_report))
+runtime = end - start
+print("Time taken for parallel inference: ", runtime)
+logging.info("Time taken for parallel inference: {}".format(runtime))
 
+# Efficiency metrics
+try:
+    autocorr_time = sampler.get_autocorr_time()
+    total_samples = nwalkers * nsteps
+    effective_sample_size = total_samples / autocorr_time
+    efficiency = effective_sample_size / runtime
+
+    logging.info("Autocorrelation time for each parameter: \n" + str(autocorr_time))
+    logging.info("Effective sample size for each parameter: \n" + str(effective_sample_size))
+    logging.info("Efficiency (ESS/second): \n" + str(efficiency))
+except Exception as e:
+    logging.error("Could not calculate efficiency metrics: {}".format(e))
+
+
+param_report, figs = pid.plot_mcmc_results(sampler, convergence_check = True)
+figs[2].savefig("results/multiple_measurements_corner.png")
+logging.info("Parameter report: \n" + str(param_report))
